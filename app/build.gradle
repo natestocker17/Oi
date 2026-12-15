@@ -1,0 +1,79 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+android {
+    namespace 'nz.oi.listen'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'nz.oi.listen'
+        minSdk 33
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('models')
+    sourceSets.androidTest.assets.srcDir layout.buildDirectory.dir('fixtures')
+    androidResources { noCompress += ['onnx', 'zip'] }
+    packaging.jniLibs.pickFirsts += ['**/libc++_shared.so']
+}
+
+dependencies {
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+    implementation 'net.java.dev.jna:jna:5.18.1@aar'
+    implementation 'com.alphacephei:vosk-android:0.3.75@aar'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
+
+def data = [
+    'silero.onnx': ['https://raw.githubusercontent.com/snakers4/silero-vad/v5.1.2/src/silero_vad/data/silero_vad.onnx',
+                    '2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f'],
+    'vosk.zip': ['https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip',
+                 '30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498']
+]
+tasks.register('prepareModels') {
+    inputs.property('models', data)
+    def directory = layout.buildDirectory.dir('models')
+    outputs.dir(directory)
+    doLast {
+        directory.get().asFile.mkdirs()
+        data.each { name, spec ->
+            def file = new File(directory.get().asFile, name)
+            if (!file.exists()) {
+                new URI(spec[0]).toURL().withInputStream { input ->
+                    file.withOutputStream { it << input }
+                }
+            }
+            if (java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() != spec[1]) {
+                file.delete()
+                throw new GradleException("Invalid model checksum for $name. Retry the build.")
+            }
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'prepareModels' }
+
+// This public test recording is never packaged in Oi.
+tasks.register('testSpeech') {
+    def clip = layout.buildDirectory.file('fixtures/speech.wav')
+    outputs.file(clip)
+    doLast {
+        def file = clip.get().asFile
+        file.parentFile.mkdirs()
+        new URI('https://raw.githubusercontent.com/alphacep/vosk-api/master/python/example/test.wav')
+            .toURL().withInputStream { input -> file.withOutputStream { it << input } }
+        if (java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() !=
+                'dcfea5712c43a43ba7ae8083afb39d36993e5a69c46e88b68aaa72b65cb615bb') {
+            throw new GradleException('Unexpected speech fixture')
+        }
+    }
+}
+tasks.configureEach { if (name == 'preDebugAndroidTestBuild') dependsOn 'testSpeech' }
